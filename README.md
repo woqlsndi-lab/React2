@@ -5,6 +5,7 @@ Next.js(App Router) 수업 정리 및 실습 저장소
 ## 목차
 - [실행 방법](#실행-방법)
 - [실습 파일](#실습-파일)
+- [13주차 (2026-12-02)](#13주차-2026-12-02) — 스트리밍(loading.tsx·Suspense), 순차·병렬 fetch·preload, CSS(Modules·Global·외부 스타일시트·순서), 이미지·글꼴 최적화, 배포
 - [12주차 (2026-11-25)](#12주차-2026-11-25) — Fetch·Promise 이해, Suspense, Promise 타입 params, getPosts 라이브러리 분리, SWR + 제네릭, 요청 메모이제이션·데이터 캐시
 - [11주차 (2026-11-18)](#11주차-2026-11-18) — 외부 component(acme-carousel) 실습, 환경 변수 노출 예방(server-only), Fetching Data(use Hook + Suspense 스트리밍)
 - [10주차 (2026-11-11)](#10주차-2026-11-11) — Context provider 코드 상세(useEffect·의존성 배열·data-theme), CSS 속성 선택자, 동작 흐름, 외부(서드 파티) component
@@ -78,6 +79,69 @@ src/app/
 └ products/
   └ page.tsx              // /products?id=123&name=foo
 ```
+
+---
+
+## 13주차 (2026-12-02)
+
+### 1. 스트리밍 (Streaming)
+- 서버 컴포넌트에서 `async/await`를 쓰면 Next.js는 **동적 렌더링**을 선택해 요청마다 서버에서 데이터를 가져온다. 데이터 요청이 느리면 **전체 경로의 렌더링이 차단**된다
+- 스트리밍은 페이지 HTML을 작은 블록으로 나눠 서버 → 클라이언트로 점진적으로 보내는 것이다. 로딩 상태가 있는 부분 화면을 먼저 보여주고, 준비된 콘텐츠를 채워 넣는다
+- 구현 방법 두 가지
+  1. **`loading.tsx`**: `page.tsx`와 같은 폴더에 만든다 (예: `app/blog/loading.tsx`). `layout.tsx` 안에서 `page.tsx`와 그 자식을 `<Suspense>`로 **자동 래핑**한다
+  2. **`<Suspense>`**: 페이지의 어떤 부분을 스트리밍할지 세부적으로 정한다. 경계 밖은 즉시 보이고, 경계 안(예: `<BlogList />`)만 fallback 후 스트리밍된다
+- 의미 있는 로딩 상태: 스켈레톤(실제 레이아웃 모양의 회색 틀), 스피너, 커버 사진·제목처럼 곧 나올 화면의 일부를 보여준다. React Devtools로 로딩 상태를 미리 볼 수 있다
+
+```tsx
+// app/blog/page.tsx
+<header>...</header>  {/* 즉시 전송 */}
+<Suspense fallback={<BlogListSkeleton />}>
+  <BlogList />        {/* 스트리밍 */}
+</Suspense>
+```
+
+### 2. 데이터 fetch 패턴
+- **순차적 fetch**: 한 요청이 다른 요청의 결과에 의존할 때 쓴다 (예: `<Playlists>`는 `<Artist>`의 `artistID`가 있어야 시작). 느린 부분은 `<Suspense>`로 감싸 전체 경로가 막히지 않게 한다
+- **병렬 fetch**: 요청을 `await` 없이 먼저 시작하고 `Promise.all`로 함께 기다린다. 하나라도 실패하면 전체가 실패하므로 `Promise.allSettled`도 고려한다
+- **사전 로딩(preload)**: `checkIsAvailable()` 같은 차단 요청 전에 `preload(id)`로 `void getItem(id)`를 호출해 데이터를 미리 가져온다
+
+```tsx
+const artistData = getArtist(username)  // await X → 바로 시작
+const albumsData = getAlbums(username)
+const [artist, albums] = await Promise.all([artistData, albumsData])
+```
+
+### 3. CSS
+- 방법: Tailwind CSS, CSS Modules, Global CSS, External Stylesheets(Bootstrap 등), Sass, CSS-in-JS
+- **CSS Modules**: `.module.css` 파일을 import해서 `className={styles.blog}`로 쓴다. 빌드 시 클래스 이름 앞에 파일명 등이 붙어(`page-module__xxx__primary`) 다른 파일의 같은 클래스 이름도 충돌하지 않는다
+- **Global CSS**: `app/globals.css`를 루트 layout에서 import → 모든 경로에 적용. 경로 이동 시 스타일시트가 제거되지 않아 충돌할 수 있으니 진짜 전역 스타일만 넣는다
+- **외부 스타일시트**: `import 'bootstrap/dist/css/bootstrap.css'`처럼 패키지 CSS를 layout에서 import하면 page에서 import하지 않아도 `btn btn-primary` 등이 적용된다
+- **순서와 병합**: 프로덕션 빌드에서 CSS는 자동으로 청크(병합)·압축된다. CSS 순서는 import 순서를 따르지만 "먼저 **요청**"이지 "먼저 **적용**"이 아니다 → `<BaseButton className={styles.primary} />` 예제에서 나중에 로드된 `page.module.css`의 배경색이 적용된다
+  - 문서 코드 그대로 쓰면 `Property 'className' does not exist` 오류가 나서 `type BaseButtonProps = { className?: string }`로 props를 받게 고친다
+- 권장: 전역 한 번만 → `globals.css`, 대부분 → Tailwind, Tailwind로 어려운 것만 → CSS Modules. 개발(`next dev`)은 Fast Refresh로 바로 반영되지만 CSS 순서가 다를 수 있으니 최종 순서는 `next build`로 확인한다
+- Reset CSS(Eric Meyer): 브라우저마다 다른 기본 스타일(margin, padding, line-height 등)을 초기화한다
+
+### 4. 이미지 최적화 (`next/image`)
+- `<Image>`는 `<img>`를 확장해 크기 최적화(WebP 등), 레이아웃 이동(CLS) 방지, 지연 로딩(`loading="lazy"`), `srcset` 생성을 자동으로 해 준다
+- **public 방식**: `src="/nextjs.png"` → `width`, `height`를 반드시 지정한다. **import 방식**: `import logo from '@/images/nextjs.png'` → 크기·`blurDataURL`을 자동으로 알아낸다 (공식 권장)
+- 정적 import가 안 되면 서버 컴포넌트에서 `await import(...)`로 동적 import한다. 원격 이미지는 `next.config.ts`의 `images.remotePatterns`에 허용 주소를 구체적으로 적는다
+- WebP: 손실·무손실 압축, 투명도·애니메이션을 지원하고 파일이 작아 로딩이 빠르다
+
+### 5. 글꼴 최적화 (`next/font`)
+- 글꼴을 **자체 호스팅**해서 외부(Google) 요청 없이 레이아웃 이동 없이 로드한다. `className`으로 적용하고, 앱 전체에 쓰려면 Root Layout에 넣는다
+- `next/font/google`: 여러 단어 이름은 snake_case (`Nanum_Pen_Script`), 가변 폰트가 아니면 `weight`를 지정한다
+- `next/font/local`: 실제 파일 경로가 필요해서 **public 폴더의 폰트는 읽을 수 없다** → `src/` 아래에 둔다. 여러 파일은 `src`를 배열로 지정한다
+
+```tsx
+import { Nanum_Pen_Script } from 'next/font/google'
+const pen = Nanum_Pen_Script({ subsets: ['latin'], weight: '400' })
+<p className={pen.className}>한글 나눔 펜 스크립트 폰트</p>
+```
+
+### 6. 배포 (Deploying)
+- 옵션: Node.js 서버(모든 기능), Docker(모든 기능), 정적 내보내기(서버 기능 제한, S3·Nginx·GitHub Pages), 어댑터(Vercel, Bun 등)
+- Node.js 서버는 `package.json`의 `build`, `start` 스크립트를 쓴다. `next build` 없이 `npm run start`를 하면 실패한다
+- **Vercel**: 별도 설정 없이 배포되고, git과 연동하면 PR마다 미리보기 URL이 생긴다. Hobby 요금제는 무료다
 
 ---
 
